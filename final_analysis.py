@@ -9,6 +9,8 @@
 사용법 (코랩):
     !python final_analysis.py tagging_sheet_llm_verified.xlsx gold_text5.xlsx
     !python final_analysis.py tagging_sheet_llm_verified.xlsx gold_text5.xlsx BDGHI   # 일부 학습자만
+    !python final_analysis.py tagging_sheet_llm_verified.xlsx gold_text5.xlsx BDGHI run2_only_verify.xlsx
+        # 넷째 값을 주면 오류 분포(시트 7~10)를 1차·2차 실행을 합쳐 계산 (llm_raw_run2 폴더가 같은 곳에 있어야 함)
 
 결과: final_tables.xlsx  (시트별 표)
     1_데이터        학습자별 문장 수·어절 수
@@ -29,9 +31,11 @@
     중복          → 같은 오류를 두 번 센 것. 모든 계산에서 제외
 """
 
+import json
 import math
 import re
 import sys
+from pathlib import Path
 
 import pandas as pd
 
@@ -94,7 +98,11 @@ def main():
     ver_path, gold_path = sys.argv[1], sys.argv[2]
     # 셋째 값(선택): 분석에 넣을 학습자 기호. 예) BDGHI → E를 뺀 5명만 / E → E만
     learners = list(sys.argv[3]) if len(sys.argv) > 3 else None
+    # 넷째 값(선택): 2차에만 표시된 항목의 검증 파일. 주면 오류 분포(시트 7~10)를 두 실행을 합쳐서 계산
+    run2_path = sys.argv[4] if len(sys.argv) > 4 else None
     out_name = f"final_tables_{sys.argv[3]}.xlsx" if learners else "final_tables.xlsx"
+    if run2_path:
+        out_name = out_name.replace(".xlsx", "_2runs.xlsx")
     L = pd.read_excel(ver_path, sheet_name="태깅")
     if learners:
         L = L[L["학습자"].isin(learners)].copy()
@@ -117,6 +125,35 @@ def main():
     e.loc[(e["검증"] == "오탐") & stt, "구분"] = "오탐(전사)"
     true = e[e["검증"].isin(["정확", "분류수정"])].copy()     # 검증된 실제 오류
     true["대범주"] = true["최종_하위범주"].map(broad)
+    true["출처"] = "1차 표시"
+
+    # ---------- 2차에만 표시된 실제 오류 (있으면 분포 계산에 더함) ----------
+    dist = true                                   # 시트 7~9에 쓸 자료
+    extra2 = None
+    if run2_path:
+        r2 = pd.read_excel(run2_path, sheet_name="2차만")
+        r2 = r2[r2["판정"].isin(["정확", "분류수정"])].copy()
+        r2["학습자"] = r2["ID"].str[0]
+        r2["텍스트"] = r2["ID"].str.split("-").str[2].astype(int)
+        if learners:
+            r2 = r2[r2["학습자"].isin(learners)]
+        r2["최종_하위범주"] = r2["최종_하위범주"].fillna(r2["LLM_하위범주"])
+        # 표층유형·자기수정은 2차 응답 원본(llm_raw_run2 폴더)에서 가져옴. 폴더가 없으면 '미확인'
+        raw = {}
+        for p in Path("llm_raw_run2").glob("*.json"):
+            for x in json.loads(p.read_text(encoding="utf-8"))["errors"]:
+                raw.setdefault((x["id"], x["error_form"], x["subcategory"]), x)
+        key = list(zip(r2["ID"], r2["LLM_오류형태"], r2["LLM_하위범주"]))
+        r2["LLM_표층유형"] = [raw[k]["surface"] if k in raw else "미확인" for k in key]
+        r2["LLM_자기수정"] = [raw[k]["self_repair"] if k in raw else "미확인" for k in key]
+        r2["대범주"] = r2["최종_하위범주"].map(broad)
+        r2["출처"] = "2차에만 표시"
+        r2["메모"] = r2["메모"].astype("string")
+        extra2 = r2
+        dist = pd.concat([true, r2], ignore_index=True)
+        n_unknown = int((r2["LLM_표층유형"] == "미확인").sum())
+        if n_unknown:
+            print(f"알림: llm_raw_run2 폴더가 없어 2차 항목 {n_unknown}건의 표층유형·자기수정을 '미확인'으로 둡니다.")
 
     # ---------- 2~4. 정밀도 ----------
     p_text = precision_table(e, "텍스트")
@@ -172,7 +209,7 @@ def main():
     fix_pairs = fix.groupby(["LLM_하위범주", "최종_하위범주"]).size().rename("건수").reset_index()
 
     # ---------- 7~9. 오류 분포 (검증된 오류, 텍스트 2~8) ----------
-    dist_sub = pd.crosstab(true["최종_하위범주"], true["학습자"]).reindex(SUB_ORDER).dropna(how="all").fillna(0).astype(int)
+    dist_sub = pd.crosstab(dist["최종_하위범주"], dist["학습자"]).reindex(SUB_ORDER).dropna(how="all").fillna(0).astype(int)
     dist_sub["합계"] = dist_sub.sum(axis=1)
     dist_sub["비율(%)"] = (dist_sub["합계"] / dist_sub["합계"].sum() * 100).round(1)
     dist_sub.loc["합계"] = dist_sub.sum()
@@ -180,7 +217,7 @@ def main():
     int_cols = [c for c in dist_sub.columns if c != "비율(%)"]
     dist_sub[int_cols] = dist_sub[int_cols].astype(int)      # 12.0 → 12
 
-    dist_b = pd.crosstab(true["대범주"], true["학습자"]).reindex(BROAD_ORDER)
+    dist_b = pd.crosstab(dist["대범주"], dist["학습자"]).reindex(BROAD_ORDER)
     dist_b["합계"] = dist_b.sum(axis=1)
     dist_b.loc["전체 오류"] = dist_b.sum()
     rate = (dist_b / tokens.reindex(dist_b.columns).values * 100).round(2)   # 100어절당 빈도
@@ -188,31 +225,48 @@ def main():
     dist_broad = pd.concat([dist_b, rate])
     dist_broad.loc["어절수"] = tokens.reindex(dist_broad.columns).values
 
-    surf = pd.crosstab(true["대범주"], true["LLM_표층유형"]).reindex(BROAD_ORDER)
+    surf = pd.crosstab(dist["대범주"], dist["LLM_표층유형"]).reindex(BROAD_ORDER)
     surf.loc["합계"] = surf.sum()
     rep = pd.crosstab(e["LLM_자기수정"], e["구분"])
-    rep_true = pd.crosstab(true["대범주"], true["LLM_자기수정"]).reindex(BROAD_ORDER)
+    rep_true = pd.crosstab(dist["대범주"], dist["LLM_자기수정"]).reindex(BROAD_ORDER)
     rep_true.loc["합계"] = rep_true.sum()
 
     # ---------- 10. 텍스트 5 전체 오류 ----------
-    full5 = pd.concat([
-        t5[["학습자", "최종_하위범주"]].rename(columns={"최종_하위범주": "하위범주"}).assign(출처="LLM 표시(검증)"),
-        missed.assign(학습자=missed["sid"].str[0])[["학습자", "하위범주"]].assign(출처="연구자만"),
-    ])
+    missed5 = missed.copy()
+    parts = [t5[["학습자", "최종_하위범주"]].rename(columns={"최종_하위범주": "하위범주"}).assign(출처="1차 표시")]
+    if extra2 is not None:
+        e5 = extra2[extra2["텍스트"] == 5]
+        # 2차가 새로 찾은 것이 '연구자만' 목록에 있던 오류라면 그 목록에서 뺌
+        found = {gi for gi, gr in missed5.iterrows() for _, lr in e5.iterrows()
+                 if gr["sid"] == lr["ID"] and overlap(gr["오류형태"], lr["LLM_오류형태"])}
+        missed5 = missed5.drop(index=list(found))
+        parts.append(e5[["학습자", "최종_하위범주"]].rename(columns={"최종_하위범주": "하위범주"}).assign(출처="2차에만 표시"))
+    parts.append(missed5.assign(학습자=missed5["sid"].str[0])[["학습자", "하위범주"]].assign(출처="연구자만"))
+    full5 = pd.concat(parts, ignore_index=True)
+    src_cols = [c for c in ("1차 표시", "2차에만 표시", "연구자만") if c in set(full5["출처"])]
     full5_tab = pd.crosstab(full5["하위범주"], full5["출처"]).reindex(SUB_ORDER).dropna(how="all").fillna(0).astype(int)
+    full5_tab = full5_tab.reindex(columns=src_cols, fill_value=0)
     full5_tab["합계"] = full5_tab.sum(axis=1)
-    full5_tab["LLM 탐지율"] = (full5_tab["LLM 표시(검증)"] / full5_tab["합계"]).round(2)
     full5_tab.loc["합계"] = full5_tab.sum()
-    full5_tab.loc["합계", "LLM 탐지율"] = round(len(t5) / n_ref, 2)
-    for c in ("LLM 표시(검증)", "연구자만", "합계"):
-        full5_tab[c] = full5_tab[c].astype(int)
+    llm_cols = [c for c in src_cols if c != "연구자만"]
+    full5_tab["LLM 탐지율"] = (full5_tab[llm_cols].sum(axis=1) / full5_tab["합계"]).round(2)
 
     # ---------- 11~12. 사례 목록 ----------
     fp_list = e[e["검증"] == "오탐"][["ID", "문장", "LLM_오류형태", "LLM_수정형태", "LLM_하위범주",
                                     "LLM_확신도", "LLM_근거", "구분", "메모"]]
     miss_list = missed[["sid", "문장", "오류형태", "수정형태", "하위범주", "표층유형", "메모"]].rename(columns={"sid": "ID"})
 
+    basis = "1차와 2차 실행을 합친 실제 오류" if run2_path else "1차 실행의 실제 오류"
+    guide = pd.DataFrame([
+        ("분석 대상 학습자", ", ".join(learners) if learners else "전체"),
+        ("시트 2~6 (LLM 성능)", "1차 실행 기준"),
+        ("시트 7~9 (오류 분포)", f"{basis} {len(dist)}건"),
+        ("시트 10 (텍스트 5 전체)", "LLM 표시 중 실제 오류 + 연구자만 찾은 오류"),
+        ("시트 11~12 (사례 목록)", "1차 실행 기준"),
+        ("주의", "시트 7~9는 LLM이 찾은 오류만 센 것이므로 실제 오류 수의 최소 추정치임"),
+    ], columns=["항목", "내용"])
     with pd.ExcelWriter(out_name) as xw:
+        guide.to_excel(xw, sheet_name="0_안내", index=False)
         data.to_excel(xw, sheet_name="1_데이터")
         p_text.to_excel(xw, sheet_name="2_정밀도_텍스트")
         p_conf.to_excel(xw, sheet_name="3_정밀도_확신도")
