@@ -30,6 +30,8 @@
 | 5 | `adjudicate.py` | 'LLM만' 항목의 판정을 반영해 정밀도·재현율 재계산 | `adjudicated_summary.xlsx` |
 | 6 | `prefill_text5.py`, `fill_blanks.py` | 판정 결과와 연구자 확인 내용을 검증 열에 입력하는 보조 도구 | `tagging_sheet_llm_verified.xlsx` |
 | 7 | `llm_run2.py` | 같은 조건으로 2차 실행, 실행 간 일관성 계산 | `llm_raw_run2/`, `consistency.xlsx` |
+| 7 | (수작업) | 2차에만 표시된 항목을 연구자가 검증 | `run2_only_verify.xlsx` |
+| 7 | `two_run_analysis.py` | 1차·2차·공통·합집합의 실제 오류 수와 정밀도 비교 | `two_run_summary.xlsx` |
 | 8 | `final_analysis.py` | 정밀도, 재현율, 오류 분포 등 논문용 표 생성 | `final_tables*.xlsx` |
 
 3단계(연구자 독립 태깅)는 반드시 4단계(LLM 실행)보다 먼저 끝냅니다.
@@ -48,8 +50,12 @@ os.environ["ANTHROPIC_API_KEY"] = userdata.get("ANTHROPIC_API_KEY")   # 코랩 �
 !python compare_gold_llm.py gold_text5.xlsx tagging_sheet_llm.xlsx 5
 !python adjudicate.py compare_text5_judged.xlsx
 !python llm_run2.py
-!python final_analysis.py tagging_sheet_llm_verified.xlsx gold_text5.xlsx BDGHI
+!python two_run_analysis.py consistency.xlsx run2_only_verify.xlsx tagging_sheet_llm_verified.xlsx
+!python final_analysis.py tagging_sheet_llm_verified.xlsx gold_text5.xlsx BDGHI run2_only_verify.xlsx
 ```
+
+`final_analysis.py`에서 LLM 성능 지표(정밀도·재현율)는 1차 실행 기준으로, 오류 분포는 1차와 2차 실행에서
+검증된 실제 오류를 합쳐서 계산합니다.
 
 API 키는 코드에 적지 않고 코랩의 보안 비밀에만 저장합니다.
 
