@@ -28,7 +28,7 @@
 | 4 | `llm_pretag.py` | LLM 사전 태깅 (파일 단위 요청, 구조화 출력) | `tagging_sheet_llm.xlsx`, `llm_raw/`, `run_log.json` |
 | 5 | `compare_gold_llm.py` | 텍스트 5에서 연구자 태깅과 LLM 결과 비교 | `compare_text5.xlsx` |
 | 5 | `adjudicate.py` | 'LLM만' 항목의 판정을 반영해 정밀도·재현율 재계산 | `adjudicated_summary.xlsx` |
-| 6 | `prefill_text5.py`, `fill_blanks.py` | 판정 결과와 연구자 확인 내용을 검증 열에 입력하는 보조 도구 | `tagging_sheet_llm_verified.xlsx` |
+| 6 |  (수작업) | LLM 판정 결과를 연구자 전수 확인을 통해 검증 열에 입력 | `tagging_sheet_llm_verified.xlsx` |
 | 7 | `llm_run2.py` | 같은 조건으로 2차 실행, 실행 간 일관성 계산 | `llm_raw_run2/`, `consistency.xlsx` |
 | 7 | (수작업) | 2차에만 표시된 항목을 연구자가 검증 | `run2_only_verify.xlsx` |
 | 7 | `two_run_analysis.py` | 1차·2차·공통·합집합의 실제 오류 수와 정밀도 비교 | `two_run_summary.xlsx` |
